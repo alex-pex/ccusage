@@ -1,0 +1,13 @@
+{
+  "composerId": "session-1",
+  "unifiedMode": "agent",
+  "createdAt": 1750000000000,
+  "modelConfig": {
+    "modelName": "composer-2.5"
+  },
+  "usageData": {
+    "default": {
+      "costInCents": 50
+    }
+  }
+}

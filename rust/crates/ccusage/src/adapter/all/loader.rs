@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::{
     CodexGroup, LoadedEntry, ModelBreakdown, PricingMap, Result, SessionAccumulator, UsageSummary,
     adapter::{
-        amp, claude, codebuff, codex, copilot, droid, gemini, goose, hermes, kilo, kimi, openclaw,
+        amp, claude, codebuff, codex, copilot, cursor, droid, gemini, goose, hermes, kilo, kimi, openclaw,
         opencode, pi, qwen,
     },
     cli::{AgentReportKind, CodexSpeed, SharedArgs, WeekDay},
@@ -237,6 +237,21 @@ pub(super) fn load_rows(kind: AgentReportKind, shared: &SharedArgs) -> Result<Al
                 agent: "qwen",
                 progress_agent: crate::progress::UsageLoadAgent::Qwen,
                 load: Box::new(|| load_qwen_rows(load_kind, &loader_shared)),
+            },
+            AgentLoadSpec {
+                index: 15,
+                agent: "cursor",
+                progress_agent: crate::progress::UsageLoadAgent::Cursor,
+                load: Box::new(|| {
+                    load_priced_summary_agent_rows(
+                        "cursor",
+                        load_kind,
+                        &loader_shared,
+                        &pricing,
+                        cursor::load_entries,
+                        cursor::summarize_entries,
+                    )
+                }),
             },
         ],
         &mut progress,

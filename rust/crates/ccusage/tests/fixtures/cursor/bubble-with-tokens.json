@@ -1,0 +1,12 @@
+{
+  "type": 2,
+  "createdAt": "2026-05-20T19:57:53.380Z",
+  "tokenCount": {
+    "inputTokens": 412,
+    "outputTokens": 188
+  },
+  "modelInfo": {
+    "modelName": "composer-2.5"
+  },
+  "requestId": "req-1"
+}

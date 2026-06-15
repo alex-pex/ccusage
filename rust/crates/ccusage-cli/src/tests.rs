@@ -198,6 +198,7 @@ fn command_snapshot(command: Option<Command>) -> Value {
         Some(Command::Goose(args)) => agent_command_snapshot("goose", args),
         Some(Command::Kilo(args)) => agent_command_snapshot("kilo", args),
         Some(Command::Copilot(args)) => agent_command_snapshot("copilot", args),
+        Some(Command::Cursor(args)) => agent_command_snapshot("cursor", args),
         Some(Command::Gemini(args)) => agent_command_snapshot("gemini", args),
         Some(Command::Kimi(args)) => agent_command_snapshot("kimi", args),
         Some(Command::Qwen(args)) => agent_command_snapshot("qwen", args),
@@ -358,7 +359,7 @@ fn root_help_lists_agent_namespaces_without_nested_commands() {
     let help = help_text();
     let agents = [
         "claude", "codex", "opencode", "amp", "droid", "codebuff", "hermes", "pi", "goose", "kilo",
-        "copilot", "gemini", "kimi", "qwen", "openclaw",
+        "copilot", "cursor", "gemini", "kimi", "qwen", "openclaw",
     ];
 
     for agent in agents {
@@ -895,6 +896,16 @@ fn parses_goose_session_options() {
     let cli = parse(&["ccusage", "goose", "session", "--json"]);
     let Some(Command::Goose(args)) = cli.command else {
         panic!("expected goose command");
+    };
+    assert_eq!(args.kind, AgentReportKind::Session);
+    assert!(args.shared.json);
+}
+
+#[test]
+fn parses_cursor_session_options() {
+    let cli = parse(&["ccusage", "cursor", "session", "--json"]);
+    let Some(Command::Cursor(args)) = cli.command else {
+        panic!("expected cursor command");
     };
     assert_eq!(args.kind, AgentReportKind::Session);
     assert!(args.shared.json);

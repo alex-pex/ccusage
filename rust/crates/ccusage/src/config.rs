@@ -246,6 +246,7 @@ fn is_agent_command(command: &str) -> bool {
             | "kilo"
             | "qwen"
             | "copilot"
+            | "cursor"
             | "gemini"
             | "kimi"
             | "openclaw"

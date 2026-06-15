@@ -26,6 +26,7 @@ pub enum Command {
     Goose(AgentCommandArgs),
     Kilo(AgentCommandArgs),
     Copilot(AgentCommandArgs),
+    Cursor(AgentCommandArgs),
     Gemini(AgentCommandArgs),
     Kimi(AgentCommandArgs),
     Qwen(AgentCommandArgs),
