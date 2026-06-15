@@ -21,6 +21,7 @@ ccusage codex daily
 ccusage opencode daily
 ccusage amp daily
 ccusage pi daily
+ccusage cursor daily
 ```
 
 Standalone agent wrapper packages have been removed. Use the unified `ccusage <agent> ...` commands in docs, tests, and examples, and do not reintroduce wrapper commands such as `ccusage-codex`, `ccusage-opencode`, `ccusage-amp`, or `ccusage-pi`.
@@ -44,6 +45,7 @@ flags:
 - OpenCode: `rust/crates/ccusage/src/adapter/opencode/README.md`
 - Amp: `rust/crates/ccusage/src/adapter/amp/README.md`
 - pi-agent: `rust/crates/ccusage/src/adapter/pi/README.md`
+- Cursor Agent: `rust/crates/ccusage/src/adapter/cursor/README.md`
 
 ## Implementation Notes
 

@@ -22,6 +22,8 @@ ccusage detects supported data source files from conventional locations by defau
 | `KIMI_DATA_DIR`                   | Kimi         | `~/.kimi`                          |
 | `QWEN_DATA_DIR`                   | Qwen         | `~/.qwen`                          |
 | `COPILOT_OTEL_FILE_EXPORTER_PATH` | Copilot CLI  | Explicit `.jsonl` file             |
+| `CURSOR_GLOBAL_STORAGE`           | Cursor Agent | Platform default `state.vscdb`     |
+| `CURSOR_DATA_DIR`                 | Cursor Agent | `~/.cursor`                        |
 | `GEMINI_DATA_DIR`                 | Gemini CLI   | `~/.gemini/tmp`                    |
 
 Example:
@@ -40,6 +42,8 @@ export KILO_DATA_DIR="/path/to/kilo,/archive/kilo"
 export KIMI_DATA_DIR="/path/to/kimi,/archive/kimi"
 export QWEN_DATA_DIR="/path/to/qwen,/archive/qwen"
 export COPILOT_OTEL_FILE_EXPORTER_PATH="/path/to/copilot-otel.jsonl"
+export CURSOR_GLOBAL_STORAGE="/path/to/state.vscdb,/archive/cursor/globalStorage"
+export CURSOR_DATA_DIR="/path/to/.cursor,/archive/.cursor"
 export GEMINI_DATA_DIR="/path/to/gemini/tmp,/archive/gemini/tmp"
 ccusage daily
 ```
