@@ -8,6 +8,7 @@ use jiff::tz::TimeZone as JiffTimeZone;
 use crate::{LoadedEntry, PricingMap, Result, cli::SharedArgs, debug_log, parse_tz};
 
 use super::{
+    api::{load_entries_from_api, read_auth_from_state_db},
     parser::{
         ConversationModelLookup, CursorBubble, ComposerSession, bubble_to_loaded_entry,
         decode_project_folder_name, parse_bubble, parse_composer_session,
@@ -40,8 +41,35 @@ fn load_entries_inner(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<L
             &mut seen,
         )?);
     }
+    if entries.is_empty() && !shared.offline {
+        entries = load_api_fallback_entries(tz.as_ref(), shared, pricing)?;
+    }
     entries.sort_by_key(|entry| entry.timestamp);
     Ok(entries)
+}
+
+fn load_api_fallback_entries(
+    tz: Option<&JiffTimeZone>,
+    shared: &SharedArgs,
+    pricing: &PricingMap,
+) -> Result<Vec<LoadedEntry>> {
+    for db_path in state_vscdb_paths()? {
+        let Some(auth) = read_auth_from_state_db(&db_path, shared) else {
+            continue;
+        };
+        let api_entries = load_entries_from_api(&auth, tz, shared, pricing)?;
+        if !api_entries.is_empty() {
+            debug_log(
+                shared,
+                format!(
+                    "Loaded {} Cursor usage entries from dashboard API fallback",
+                    api_entries.len()
+                ),
+            );
+            return Ok(api_entries);
+        }
+    }
+    Ok(Vec::new())
 }
 
 fn load_entries_from_db(

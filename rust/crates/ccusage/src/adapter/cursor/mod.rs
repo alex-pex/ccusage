@@ -1,3 +1,4 @@
+mod api;
 mod loader;
 mod parser;
 mod paths;
@@ -50,7 +51,7 @@ pub(crate) fn run(args: AgentCommandArgs) -> Result<()> {
 }
 
 fn empty_usage_message() -> &'static str {
-    "No Cursor Agent usage data found.\nToken counts may be unavailable when Cursor privacy or ghost mode is enabled.\nSee https://ccusage.com/guide/cursor/#data-source"
+    "No Cursor Agent usage data found.\nLocal token counts may be unavailable when Cursor privacy or ghost mode is enabled.\nWhen online, ccusage also queries the Cursor dashboard usage API using your local session.\nSee https://ccusage.com/guide/cursor/#data-source"
 }
 
 #[cfg(test)]

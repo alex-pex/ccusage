@@ -1,0 +1,35 @@
+{
+  "totalUsageEventsCount": 2,
+  "usageEventsDisplay": [
+    {
+      "timestamp": "1750000100000",
+      "model": "composer-2.5-fast",
+      "kind": "USAGE_EVENT_KIND_INCLUDED_IN_BUSINESS",
+      "requestsCosts": 2,
+      "isTokenBasedCall": true,
+      "tokenUsage": {
+        "inputTokens": 100,
+        "outputTokens": 25,
+        "cacheReadTokens": 50,
+        "totalCents": 12.5
+      },
+      "isHeadless": false,
+      "chargedCents": 12.5
+    },
+    {
+      "timestamp": "1750000200000",
+      "model": "claude-4-sonnet",
+      "kind": "USAGE_EVENT_KIND_USAGE_BASED",
+      "requestsCosts": 1,
+      "isTokenBasedCall": true,
+      "tokenUsage": {
+        "inputTokens": 500,
+        "outputTokens": 120,
+        "cacheReadTokens": 0,
+        "totalCents": 45.0
+      },
+      "isHeadless": true,
+      "chargedCents": 45.0
+    }
+  ]
+}

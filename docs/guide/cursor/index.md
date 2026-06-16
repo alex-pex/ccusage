@@ -24,6 +24,8 @@ pnpm dlx ccusage cursor --help
 
 The adapter reads Agent sessions from `state.vscdb` in Cursor's global storage directory. Token counts come from `bubbleId:*` rows in the `cursorDiskKV` table. Session metadata comes from matching `composerData:*` rows where `unifiedMode` is `agent`.
 
+When local token counts are missing (for example with Cursor privacy or ghost mode), ccusage falls back to the Cursor dashboard usage API. It reads your local `cursorAuth/accessToken` from `state.vscdb` and fetches paginated usage events from `https://cursor.com/api/dashboard/get-filtered-usage-events`. This requires network access and a logged-in Cursor session. Use `--offline` to skip the API fallback.
+
 ```text
 ~/Library/Application Support/Cursor/User/globalStorage/state.vscdb   # macOS
 ~/.config/Cursor/User/globalStorage/state.vscdb                       # Linux
@@ -64,7 +66,9 @@ See [Environment Variables](/guide/environment-variables) for shared ccusage con
 ::: details No Cursor Agent usage data found
 Cursor may store zero token counts locally when privacy or ghost mode is enabled. ccusage does not estimate tokens from agent transcripts.
 
-Ensure Cursor Agent sessions exist and that `state.vscdb` is readable. Close Cursor or rely on read-only access if the database is locked.
+When online, ccusage also queries the Cursor dashboard usage API using your local session token. Ensure you are logged into Cursor and that `state.vscdb` is readable. Use `--offline` to skip the network fallback.
+
+Close Cursor or rely on read-only access if the database is locked.
 :::
 
 ::: details Costs showing as $0.00
