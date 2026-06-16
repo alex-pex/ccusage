@@ -34,6 +34,17 @@ pub(super) struct ConversationModelLookup {
     pub paths: HashMap<String, String>,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct CursorUsageEvent {
+    pub timestamp: TimestampMs,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cost_usd: Option<f64>,
+    pub event_id: String,
+}
+
 pub(super) fn decode_cursor_json(value: &[u8]) -> Option<Value> {
     if value.is_empty() {
         return None;
@@ -135,47 +146,26 @@ pub(super) fn bubble_to_loaded_entry(
     project_path: &str,
 ) -> LoadedEntry {
     let model = resolve_model(&bubble, session, lookup);
-    let usage = TokenUsageRaw {
-        input_tokens: bubble.input_tokens,
-        output_tokens: bubble.output_tokens,
-        cache_creation_input_tokens: 0,
-        cache_read_input_tokens: 0,
-        speed: None,
-        cache_creation: None,
-    };
-    let timestamp_text = crate::format_rfc3339_millis(bubble.timestamp);
-    let data = UsageEntry {
-        session_id: Some(session.composer_id.clone()),
-        timestamp: timestamp_text,
-        version: None,
-        message: UsageMessage {
-            usage,
-            model: Some(model.clone()),
-            id: Some(bubble.bubble_id.clone()),
+    build_cursor_loaded_entry(
+        &session.composer_id,
+        project_path,
+        bubble.timestamp,
+        model,
+        TokenUsageRaw {
+            input_tokens: bubble.input_tokens,
+            output_tokens: bubble.output_tokens,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+            speed: None,
+            cache_creation: None,
         },
-        cost_usd: None,
-        request_id: bubble.request_id.clone(),
-        is_api_error_message: None,
-        is_sidechain: None,
-    };
-    let cost = calculate_cost_for_usage(Some(&model), usage, None, mode, Some(pricing));
-    let missing_pricing_model =
-        missing_pricing_model_for_usage(Some(&model), usage, None, mode, Some(pricing));
-    LoadedEntry {
-        date: format_date_tz(bubble.timestamp, tz),
-        timestamp: bubble.timestamp,
-        project: Arc::from("cursor"),
-        session_id: Arc::from(session.composer_id.as_str()),
-        project_path: Arc::from(project_path),
-        cost,
-        extra_total_tokens: 0,
-        credits: None,
-        message_count: None,
-        model: Some(model),
-        data,
-        usage_limit_reset_time: None,
-        missing_pricing_model,
-    }
+        None,
+        Some(bubble.bubble_id),
+        bubble.request_id,
+        tz,
+        mode,
+        Some(pricing),
+    )
 }
 
 pub(super) fn session_cost_to_loaded_entry(
@@ -194,38 +184,102 @@ pub(super) fn session_cost_to_loaded_entry(
         .clone()
         .or_else(|| lookup.models.get(&session.composer_id).cloned())
         .unwrap_or_else(|| "cursor-auto".to_string());
-    let usage = TokenUsageRaw::default();
-    let timestamp_text = crate::format_rfc3339_millis(session.created_at);
-    let data = UsageEntry {
-        session_id: Some(session.composer_id.clone()),
-        timestamp: timestamp_text,
-        version: None,
-        message: UsageMessage {
-            usage,
-            model: Some(model.clone()),
-            id: Some(format!("{}:usage", session.composer_id)),
-        },
-        cost_usd: Some(cost_usd),
-        request_id: None,
-        is_api_error_message: None,
-        is_sidechain: None,
-    };
-    let cost = calculate_cost_for_usage(Some(&model), usage, Some(cost_usd), mode, None);
-    Some(LoadedEntry {
-        date: format_date_tz(session.created_at, tz),
-        timestamp: session.created_at,
-        project: Arc::from("cursor"),
-        session_id: Arc::from(session.composer_id.as_str()),
-        project_path: Arc::from(project_path),
-        cost,
-        extra_total_tokens: 0,
-        credits: None,
-        message_count: None,
-        model: Some(model),
-        data,
-        usage_limit_reset_time: None,
-        missing_pricing_model: None,
+    Some(build_cursor_loaded_entry(
+        &session.composer_id,
+        project_path,
+        session.created_at,
+        model,
+        TokenUsageRaw::default(),
+        Some(cost_usd),
+        Some(format!("{}:usage", session.composer_id)),
+        None,
+        tz,
+        mode,
+        None,
+    ))
+}
+
+pub(super) fn parse_usage_event(value: &Value) -> Option<CursorUsageEvent> {
+    let timestamp = parse_cursor_timestamp(value.get("timestamp"))?;
+    let model = value
+        .get("model")
+        .and_then(Value::as_str)
+        .map(normalize_cursor_model_name)
+        .unwrap_or_else(|| "cursor-auto".to_string());
+    let token_usage = value.get("tokenUsage");
+    let input_tokens = token_usage
+        .and_then(|usage| usage.get("inputTokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let output_tokens = token_usage
+        .and_then(|usage| usage.get("outputTokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_read_tokens = token_usage
+        .and_then(|usage| usage.get("cacheReadTokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cost_usd = token_usage
+        .and_then(|usage| usage.get("totalCents"))
+        .and_then(Value::as_f64)
+        .map(|cents| cents / 100.0)
+        .or_else(|| {
+            value
+                .get("chargedCents")
+                .and_then(Value::as_f64)
+                .map(|cents| cents / 100.0)
+        });
+    let total_tokens = input_tokens + output_tokens + cache_read_tokens;
+    if total_tokens == 0 && cost_usd.unwrap_or(0.0) <= 0.0 {
+        return None;
+    }
+    Some(CursorUsageEvent {
+        timestamp,
+        model,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cost_usd,
+        event_id: format!("cursor-api:{}", timestamp.as_millis()),
     })
+}
+
+pub(super) fn usage_event_to_loaded_entry(
+    event: CursorUsageEvent,
+    tz: Option<&JiffTimeZone>,
+    mode: CostMode,
+    pricing: &PricingMap,
+) -> LoadedEntry {
+    let event_id = event.event_id;
+    build_cursor_loaded_entry(
+        &event_id,
+        "Cursor",
+        event.timestamp,
+        event.model,
+        TokenUsageRaw {
+            input_tokens: event.input_tokens,
+            output_tokens: event.output_tokens,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: event.cache_read_tokens,
+            speed: None,
+            cache_creation: None,
+        },
+        event.cost_usd,
+        Some(event_id.clone()),
+        Some(event_id.clone()),
+        tz,
+        mode,
+        event.cost_usd.is_none().then_some(pricing),
+    )
+}
+
+pub(super) fn session_token_from_access_token(token: &str) -> Option<String> {
+    let token = token.trim();
+    if token.len() < 20 {
+        return None;
+    }
+    let user_id = jwt_subject_user_id(token)?;
+    Some(format!("{user_id}%3A%3A{token}"))
 }
 
 pub(super) fn resolve_project_path(
@@ -306,12 +360,107 @@ fn file_uri_to_path(raw: &str) -> Option<String> {
 fn parse_cursor_timestamp(value: Option<&Value>) -> Option<TimestampMs> {
     let value = value?;
     if let Some(text) = value.as_str() {
-        return crate::parse_ts_timestamp(text);
+        return text
+            .parse::<i64>()
+            .ok()
+            .map(TimestampMs::from_millis)
+            .or_else(|| crate::parse_ts_timestamp(text));
     }
     value
         .as_i64()
         .or_else(|| value.as_u64().map(|value| value as i64))
         .map(TimestampMs::from_millis)
+}
+
+fn build_cursor_loaded_entry(
+    session_id: &str,
+    project_path: &str,
+    timestamp: TimestampMs,
+    model: String,
+    usage: TokenUsageRaw,
+    cost_usd: Option<f64>,
+    message_id: Option<String>,
+    request_id: Option<String>,
+    tz: Option<&JiffTimeZone>,
+    mode: CostMode,
+    pricing: Option<&PricingMap>,
+) -> LoadedEntry {
+    let timestamp_text = crate::format_rfc3339_millis(timestamp);
+    let data = UsageEntry {
+        session_id: Some(session_id.to_string()),
+        timestamp: timestamp_text,
+        version: None,
+        message: UsageMessage {
+            usage,
+            model: Some(model.clone()),
+            id: message_id,
+        },
+        cost_usd,
+        request_id,
+        is_api_error_message: None,
+        is_sidechain: None,
+    };
+    let cost = calculate_cost_for_usage(Some(&model), usage, cost_usd, mode, pricing);
+    let missing_pricing_model = if cost_usd.is_some() {
+        None
+    } else {
+        missing_pricing_model_for_usage(Some(&model), usage, cost_usd, mode, pricing)
+    };
+    LoadedEntry {
+        date: format_date_tz(timestamp, tz),
+        timestamp,
+        project: Arc::from("cursor"),
+        session_id: Arc::from(session_id),
+        project_path: Arc::from(project_path),
+        cost,
+        extra_total_tokens: 0,
+        credits: None,
+        message_count: None,
+        model: Some(model),
+        data,
+        usage_limit_reset_time: None,
+        missing_pricing_model,
+    }
+}
+
+fn jwt_subject_user_id(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
+    let decoded = decode_base64_url(payload)?;
+    let value: Value = serde_json::from_slice(&decoded).ok()?;
+    let subject = value.get("sub")?.as_str()?;
+    subject
+        .split('|')
+        .nth(1)
+        .map(str::to_string)
+        .or_else(|| Some(subject.to_string()))
+}
+
+fn decode_base64_url(input: &str) -> Option<Vec<u8>> {
+    let mut normalized = input.replace('-', "+").replace('_', "/");
+    let pad = (4 - normalized.len() % 4) % 4;
+    normalized.extend(std::iter::repeat_n('=', pad));
+    let mut output = Vec::with_capacity(normalized.len() * 3 / 4);
+    let mut buffer = 0_u32;
+    let mut bits = 0_u32;
+    for byte in normalized.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(output)
 }
 
 #[cfg(test)]
@@ -405,5 +554,72 @@ mod tests {
             decode_project_folder_name("Users-alexandre-Sources-ccusage"),
             Some("/Users/alexandre/Sources/ccusage".to_string())
         );
+    }
+
+    fn sample_access_token() -> String {
+        let header = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
+        let payload = "eyJzdWIiOiJnaXRodWJ8dXNlcl8wMUpYRktFM1BTOFk4RlYyRkZFWTc2NzZCRyJ9";
+        format!("{header}.{payload}.signature")
+    }
+
+    #[test]
+    fn builds_cursor_session_token_from_access_token() {
+        let token = session_token_from_access_token(&sample_access_token()).expect("token");
+        assert!(token.contains("user_01JXFKE3PS8Y8FV2FFEY7676BG"));
+        assert!(token.contains("%3A%3A"));
+    }
+
+    #[test]
+    fn parses_dashboard_usage_event_with_tokens_and_cost() {
+        let event = parse_usage_event(&serde_json::json!({
+            "timestamp": "1750000100000",
+            "model": "composer-2.5-fast",
+            "tokenUsage": {
+                "inputTokens": 100,
+                "outputTokens": 25,
+                "cacheReadTokens": 50,
+                "totalCents": 12.5
+            }
+        }))
+        .expect("event");
+        let entry = usage_event_to_loaded_entry(
+            event,
+            Some(&jiff::tz::TimeZone::UTC),
+            CostMode::Auto,
+            &PricingMap::load_embedded(),
+        );
+
+        assert_eq!(entry.data.message.usage.input_tokens, 100);
+        assert_eq!(entry.data.message.usage.output_tokens, 25);
+        assert_eq!(entry.data.message.usage.cache_read_input_tokens, 50);
+        assert_eq!(entry.data.cost_usd, Some(0.125));
+        assert_eq!(entry.model.as_deref(), Some("composer-2.5"));
+    }
+
+    #[test]
+    fn skips_dashboard_usage_events_without_tokens_or_cost() {
+        assert!(parse_usage_event(&serde_json::json!({
+            "timestamp": "1750000100000",
+            "model": "composer-2.5-fast",
+            "tokenUsage": { "inputTokens": 0, "outputTokens": 0 }
+        }))
+        .is_none());
+    }
+
+    #[test]
+    fn parses_fixture_usage_events_response() {
+        let payload: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/cursor/usage-events-response.json"
+        ))
+        .expect("fixture");
+        let events = payload
+            .get("usageEventsDisplay")
+            .and_then(Value::as_array)
+            .expect("events");
+        let parsed = events
+            .iter()
+            .filter_map(|event| parse_usage_event(event))
+            .count();
+        assert!(parsed > 0);
     }
 }

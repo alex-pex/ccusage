@@ -1,4 +1,3 @@
-mod api;
 mod loader;
 mod parser;
 mod paths;

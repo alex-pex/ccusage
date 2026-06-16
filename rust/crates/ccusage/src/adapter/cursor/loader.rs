@@ -1,21 +1,30 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use jiff::tz::TimeZone as JiffTimeZone;
+use serde_json::Value;
 
 use crate::{LoadedEntry, PricingMap, Result, cli::SharedArgs, debug_log, parse_tz};
 
 use super::{
-    api::{load_entries_from_api, read_auth_from_state_db},
     parser::{
         ConversationModelLookup, CursorBubble, ComposerSession, bubble_to_loaded_entry,
-        decode_project_folder_name, parse_bubble, parse_composer_session,
-        resolve_project_path, session_cost_to_loaded_entry,
+        decode_project_folder_name, parse_bubble, parse_composer_session, parse_usage_event,
+        resolve_project_path, session_cost_to_loaded_entry, session_token_from_access_token,
+        usage_event_to_loaded_entry,
     },
     paths::{ai_tracking_db_paths, cursor_data_dirs, state_vscdb_paths},
 };
+
+const ACCESS_TOKEN_KEY: &str = "cursorAuth/accessToken";
+const USAGE_EVENTS_URL: &str = "https://cursor.com/api/dashboard/get-filtered-usage-events";
+const USAGE_PAGE_SIZE: u64 = 100;
+const USAGE_MAX_PAGES: u64 = 100;
+const USAGE_FETCH_TIMEOUT_SECONDS: u64 = 30;
+const USAGE_FETCH_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(crate) fn load_entries(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<LoadedEntry>> {
     crate::progress::track_usage_load(crate::progress::UsageLoadAgent::Cursor, shared.json, || {
@@ -42,34 +51,153 @@ fn load_entries_inner(shared: &SharedArgs, pricing: &PricingMap) -> Result<Vec<L
         )?);
     }
     if entries.is_empty() && !shared.offline {
-        entries = load_api_fallback_entries(tz.as_ref(), shared, pricing)?;
+        entries.extend(load_dashboard_entries(tz.as_ref(), shared, pricing)?);
     }
     entries.sort_by_key(|entry| entry.timestamp);
     Ok(entries)
 }
 
-fn load_api_fallback_entries(
+fn load_dashboard_entries(
     tz: Option<&JiffTimeZone>,
     shared: &SharedArgs,
     pricing: &PricingMap,
 ) -> Result<Vec<LoadedEntry>> {
     for db_path in state_vscdb_paths()? {
-        let Some(auth) = read_auth_from_state_db(&db_path, shared) else {
+        let Some(session_token) = read_session_token(&db_path) else {
             continue;
         };
-        let api_entries = load_entries_from_api(&auth, tz, shared, pricing)?;
-        if !api_entries.is_empty() {
+        let events = fetch_dashboard_usage_events(&session_token, shared)?;
+        let entries = events
+            .iter()
+            .filter_map(|event| parse_usage_event(event))
+            .map(|event| usage_event_to_loaded_entry(event, tz, shared.mode, pricing))
+            .collect::<Vec<_>>();
+        if !entries.is_empty() {
             debug_log(
                 shared,
                 format!(
                     "Loaded {} Cursor usage entries from dashboard API fallback",
-                    api_entries.len()
+                    entries.len()
                 ),
             );
-            return Ok(api_entries);
+            return Ok(entries);
         }
     }
     Ok(Vec::new())
+}
+
+fn read_session_token(db_path: &Path) -> Option<String> {
+    let connection = sqlite::Connection::open_with_flags(
+        db_path,
+        sqlite::OpenFlags::new().with_read_only(),
+    )
+    .ok()?;
+    let mut statement = connection
+        .prepare("SELECT value FROM ItemTable WHERE key = ?1")
+        .ok()?;
+    statement.bind((1, ACCESS_TOKEN_KEY)).ok()?;
+    let token = match statement.next() {
+        Ok(sqlite::State::Row) => read_sqlite_text(&statement, 0)?,
+        _ => return None,
+    };
+    session_token_from_access_token(&token)
+}
+
+fn fetch_dashboard_usage_events(
+    session_token: &str,
+    shared: &SharedArgs,
+) -> Result<Vec<Value>> {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(USAGE_FETCH_TIMEOUT_SECONDS)))
+        .build()
+        .new_agent();
+    let mut events = Vec::new();
+    let mut page = 1_u64;
+    loop {
+        if page > USAGE_MAX_PAGES {
+            debug_log(
+                shared,
+                format!("Stopped Cursor usage fetch after {USAGE_MAX_PAGES} pages"),
+            );
+            break;
+        }
+        let body = serde_json::to_string(&serde_json::json!({
+            "page": page,
+            "pageSize": USAGE_PAGE_SIZE,
+            "startDate": "0",
+        }))
+        .map_err(|error| crate::cli_error(error.to_string()))?;
+        let response = agent
+            .post(USAGE_EVENTS_URL)
+            .header("Cookie", format!("WorkosCursorSessionToken={session_token}"))
+            .header("Origin", "https://cursor.com")
+            .header("Content-Type", "application/json")
+            .send(body.as_bytes());
+        let mut response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                debug_log(
+                    shared,
+                    format!("Cursor usage API request failed on page {page}: {error}"),
+                );
+                break;
+            }
+        };
+        if response.status().as_u16() != 200 {
+            debug_log(
+                shared,
+                format!(
+                    "Cursor usage API returned HTTP {} on page {page}",
+                    response.status().as_u16()
+                ),
+            );
+            break;
+        }
+        let payload_text = response
+            .body_mut()
+            .with_config()
+            .limit(USAGE_FETCH_MAX_BYTES)
+            .read_to_string()
+            .map_err(|error| crate::cli_error(error.to_string()))?;
+        let payload: Value = serde_json::from_str(&payload_text)
+            .map_err(|error| crate::cli_error(error.to_string()))?;
+        let page_events = payload
+            .get("usageEventsDisplay")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if page_events.is_empty() {
+            break;
+        }
+        let page_len = page_events.len();
+        events.extend(page_events);
+        let total = payload
+            .get("totalUsageEventsCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if total > 0 && events.len() as u64 >= total {
+            break;
+        }
+        if page_len < USAGE_PAGE_SIZE as usize {
+            break;
+        }
+        page += 1;
+    }
+    debug_log(
+        shared,
+        format!("Fetched {} Cursor usage events from dashboard API", events.len()),
+    );
+    Ok(events)
+}
+
+fn read_sqlite_text(statement: &sqlite::Statement<'_>, index: usize) -> Option<String> {
+    if let Ok(value) = statement.read::<String, _>(index) {
+        return Some(value);
+    }
+    statement
+        .read::<Vec<u8>, _>(index)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 fn load_entries_from_db(
@@ -455,5 +583,24 @@ mod tests {
         let shared = SharedArgs::default();
         let entries = load_entries(&shared, &pricing).unwrap();
         eprintln!("loaded {} cursor entries from local data", entries.len());
+    }
+
+    #[test]
+    fn reads_session_token_from_item_table() {
+        let fixture = fs_fixture!({});
+        let db_path = fixture.path("state.vscdb");
+        let db = sqlite::open(&db_path).unwrap();
+        db.execute("CREATE TABLE ItemTable (key TEXT UNIQUE, value TEXT);")
+            .unwrap();
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJnaXRodWJ8dXNlcl8wMUpYRktFM1BTOFk4RlYyRkZFWTc2NzZCRyJ9.signature";
+        let mut statement = db
+            .prepare("INSERT INTO ItemTable (key, value) VALUES (?1, ?2)")
+            .unwrap();
+        statement.bind((1, ACCESS_TOKEN_KEY)).unwrap();
+        statement.bind((2, jwt)).unwrap();
+        statement.next().unwrap();
+
+        let token = read_session_token(&db_path).expect("token");
+        assert!(token.contains("user_01JXFKE3PS8Y8FV2FFEY7676BG"));
     }
 }

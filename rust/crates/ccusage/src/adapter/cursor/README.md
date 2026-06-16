@@ -36,6 +36,8 @@ Optional enrichment:
 
 When bubbles report zero tokens, ccusage falls back to `composerData.usageData.default.costInCents` as precomputed cost.
 
+When local data is still empty (for example with privacy or ghost mode), ccusage queries the Cursor dashboard usage API using `cursorAuth/accessToken` from the same `state.vscdb` file. Use `--offline` to skip the network fallback.
+
 ## Limitations
 
 - Cursor privacy or ghost mode may store `{0, 0}` token counts locally. ccusage does not estimate tokens from transcript text.
